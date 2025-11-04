@@ -4,6 +4,11 @@ pub fn select_optimizer_model(optimizer_model: Option<String>) -> String {
         .unwrap_or_else(|| "anthropic/claude-sonnet-4.5".to_string())
 }
 
+pub fn select_executor_model() -> String {
+    std::env::var("EXECUTOR_MODEL")
+        .unwrap_or_else(|_| "anthropic/claude-opus-4".to_string())
+}
+
 #[cfg(test)]
 mod model_selection_tests {
     use super::*;

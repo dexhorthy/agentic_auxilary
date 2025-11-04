@@ -1,5 +1,5 @@
 use crate::engine::{
-    config::select_optimizer_model,
+    config::{select_executor_model, select_optimizer_model},
     directory::expand_directories_to_filemeta,
     guards::{ensure_plan_template_group, maybe_inject_plan_structure_meta},
     memory::{auto_inject_claude_memories, injection_enabled_from_env},
@@ -167,30 +167,31 @@ pub async fn gpt5_reasoner_impl(
 
     enforce_limit(&final_prompt).map_err(ToolError::from)?;
 
-    // Execute GPT-5 with application-level retries for network/transport errors
+    // Execute with application-level retries for network/transport errors
     const GPT5_RETRIES: usize = 1;
     const GPT5_DELAY: std::time::Duration = std::time::Duration::from_millis(750);
 
-    tracing::debug!("Executing final prompt with openai/gpt-5 at high reasoning effort");
+    let executor_model = select_executor_model();
+    tracing::debug!("Executing final prompt with {} at high reasoning effort", executor_model);
 
     for attempt in 0..=GPT5_RETRIES {
         if attempt > 0 {
-            tracing::warn!("GPT-5 API attempt {} of {}", attempt + 1, GPT5_RETRIES + 1);
+            tracing::warn!("{} API attempt {} of {}", executor_model, attempt + 1, GPT5_RETRIES + 1);
             tokio::time::sleep(GPT5_DELAY).await;
         }
 
         // Build request inside the loop; clone final_prompt to keep ownership
         let req = CreateChatCompletionRequestArgs::default()
-            .model("openai/gpt-5")
+            .model(&executor_model)
             .messages([ChatCompletionRequestMessage::User(
                 ChatCompletionRequestUserMessageArgs::default()
                     .content(final_prompt.clone())
                     .build()
                     .map_err(|e| ToolError::from(ReasonerError::from(e)))?,
             )])
-            .reasoning_effort(ReasoningEffort::High)
+            // .reasoning_effort(ReasoningEffort::High)  // TODO: test if this causes OpenRouter issues
             .temperature(0.2)
-            .max_tokens(32000u32)
+            .max_tokens(128000u32)
             .build()
             .map_err(|e| ToolError::from(ReasonerError::from(e)))?;
 
@@ -226,7 +227,8 @@ pub async fn gpt5_reasoner_impl(
                     // NEW: Treat as retryable anomaly once, then return helpful error
                     if attempt < GPT5_RETRIES {
                         tracing::warn!(
-                            "Empty response from GPT-5; retrying once (attempt {} of {})",
+                            "Empty response from {}; retrying once (attempt {} of {})",
+                            executor_model,
                             attempt + 2,
                             GPT5_RETRIES + 1
                         );
@@ -235,16 +237,20 @@ pub async fn gpt5_reasoner_impl(
 
                     // Final failure after retry
                     tracing::error!(
-                        "Reasoning model returned no response after {} attempt(s). \
+                        "{} returned no response after {} attempt(s). \
                          Check logs for response metadata (id, finish_reason, usage). \
                          Possible causes: content filtering, prompt issues, or API anomaly.",
+                        executor_model,
                         attempt + 1
                     );
                     return Err(ToolError::new(
                         universal_tool_core::error::ErrorCode::ExecutionFailed,
-                        "Reasoning model returned no response after retry. \
-                         Check logs for response metadata (id, finish_reason, usage). \
-                         Possible causes: content filtering, prompt issues, or API anomaly.",
+                        format!(
+                            "{} returned no response after retry. \
+                             Check logs for response metadata (id, finish_reason, usage). \
+                             Possible causes: content filtering, prompt issues, or API anomaly.",
+                            executor_model
+                        ),
                     ));
                 }
 
@@ -255,19 +261,20 @@ pub async fn gpt5_reasoner_impl(
             Err(e) => {
                 let retryable = crate::errors::is_retryable_app_level(&e);
                 if attempt < GPT5_RETRIES && retryable {
-                    tracing::warn!("GPT-5 call failed with retryable error: {e}; retrying...");
+                    tracing::warn!("{} call failed with retryable error: {e}; retrying...", executor_model);
                     continue;
                 }
 
                 // Not retryable or retries exhausted
                 if retryable {
                     tracing::error!(
-                        "GPT-5 call failed after {} attempts with retryable error: {}",
+                        "{} call failed after {} attempts with retryable error: {}",
+                        executor_model,
                         attempt + 1,
                         e
                     );
                 } else {
-                    tracing::error!("GPT-5 call failed with non-retryable error: {}", e);
+                    tracing::error!("{} call failed with non-retryable error: {}", executor_model, e);
                 }
                 return Err(ToolError::from(ReasonerError::from(e)));
             }
@@ -277,7 +284,7 @@ pub async fn gpt5_reasoner_impl(
     // Should never reach here due to loop logic, but provide a defensive error
     Err(ToolError::new(
         universal_tool_core::error::ErrorCode::ExecutionFailed,
-        "GPT-5 failed after all retries",
+        format!("{} failed after all retries", executor_model),
     ))
 }
 
