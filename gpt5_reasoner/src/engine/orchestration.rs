@@ -190,6 +190,7 @@ pub async fn gpt5_reasoner_impl(
             )])
             .reasoning_effort(ReasoningEffort::High)
             .temperature(0.2)
+            .max_tokens(32000u32)
             .build()
             .map_err(|e| ToolError::from(ReasonerError::from(e)))?;
 
@@ -198,6 +199,7 @@ pub async fn gpt5_reasoner_impl(
             Ok(resp) => {
                 let duration = start.elapsed();
                 tracing::debug!("GPT-5 API succeeded in {:?}", duration);
+                tracing::debug!("GPT-5 response: {} choices, model: {}", resp.choices.len(), resp.model);
 
                 let content = resp
                     .choices
@@ -209,6 +211,12 @@ pub async fn gpt5_reasoner_impl(
                             "GPT-5 returned empty content",
                         )
                     })?;
+
+                tracing::debug!(
+                    "GPT-5 returned content: {} chars, preview: '{}'",
+                    content.len(),
+                    content.chars().take(200).collect::<String>()
+                );
 
                 return Ok(content);
             }
